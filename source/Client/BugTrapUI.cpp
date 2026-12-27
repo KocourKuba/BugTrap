@@ -825,7 +825,8 @@ static DWORD HTTPSendReport(PCTSTR pszSupportUrl, CTransferThreadParams* pTransf
 						if (hSession != NULL)
 						{
 							InternetSetStatusCallback(hSession, InternetStatusCallback);
-							INTERNET_PORT nPort = urlComponents.nPort ? urlComponents.nPort : INTERNET_DEFAULT_HTTP_PORT;
+							INTERNET_PORT nPort = urlComponents.nPort ? urlComponents.nPort :
+								(urlComponents.nScheme == INTERNET_SCHEME_HTTPS ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT);
 							PCTSTR pszUserName = *szUserName ? szUserName : NULL;
 							PCTSTR pszPassword = *szPassword ? szPassword : NULL;
 
