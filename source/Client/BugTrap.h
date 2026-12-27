@@ -161,6 +161,12 @@ typedef enum BUGTRAP_FLAGS_tag
 	  * hide the button.
 	  */
 	 BTF_HIDEMOREBUTTON = 0x400,
+	 /**
+	  * @brief Upload the report file with HTTP PUT to the folder specified in
+	  * BT_SetSupportHost() (http:// or https:// address), keeping the report
+	  * file name. By default the report is sent with multipart HTTP POST.
+	  */
+	 BTF_HTTPPUT        = 0x800,
 }
 BUGTRAP_FLAGS;
 

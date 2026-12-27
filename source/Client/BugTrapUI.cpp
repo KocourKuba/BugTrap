@@ -758,6 +758,179 @@ static DWORD WaitForPendingInternetRequest(CTransferThreadParams* pTransferThrea
 }
 
 /**
+ * @brief Check HTTP status code of the completed request.
+ * @param hRequest - request handle.
+ * @param pTransferThreadParams - thread parameters.
+ * @return error code, ERROR_SUCCESS only for 2xx status.
+ */
+static DWORD CheckHttpStatus(HINTERNET hRequest, CTransferThreadParams* pTransferThreadParams)
+{
+	DWORD dwStatusCode = 0, dwSize = sizeof(dwStatusCode);
+	if (! HttpQueryInfo(hRequest, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &dwStatusCode, &dwSize, NULL))
+	{
+		DWORD dwErrorCode = GetLastError();
+		SetInternetErrorMessage(pTransferThreadParams, dwErrorCode);
+		return dwErrorCode;
+	}
+	if (dwStatusCode >= 200 && dwStatusCode < 300)
+		return ERROR_SUCCESS;
+	const size_t nMessageSize = 64;
+	PTSTR pszMessage = (PTSTR)LocalAlloc(LMEM_FIXED, nMessageSize * sizeof(TCHAR));
+	if (pszMessage != NULL)
+		_stprintf_s(pszMessage, nMessageSize, _T("HTTP status code: %lu"), dwStatusCode);
+	pTransferThreadParams->SetErrorCode(ERROR_HTTP_INVALID_SERVER_RESPONSE, pszMessage);
+	return ERROR_HTTP_INVALID_SERVER_RESPONSE;
+}
+
+/**
+ * @brief Upload report file to the opened HTTP request.
+ * @param hRequest - request handle.
+ * @param hFile - report file handle.
+ * @param pTransferThreadParams - thread parameters.
+ * @return error code.
+ */
+static DWORD HTTPPutFile(HINTERNET hRequest, HANDLE hFile, CTransferThreadParams* pTransferThreadParams)
+{
+	static const TCHAR szHeader[] = _T("Content-Type: application/octet-stream\r\n");
+	static BYTE arrBuffer[64 * 1024];
+	HWND hwndSink = pTransferThreadParams->GetSinkWnd();
+	DWORD dwErrorCode;
+
+	INTERNET_BUFFERS InetBuf;
+	ZeroMemory(&InetBuf, sizeof(InetBuf));
+	InetBuf.dwStructSize = sizeof(InetBuf);
+	InetBuf.lpcszHeader = szHeader;
+	InetBuf.dwHeadersLength = InetBuf.dwHeadersTotal = countof(szHeader) - 1;
+	InetBuf.dwBufferTotal = GetFileSize(hFile, NULL);
+
+	if (hwndSink)
+		PostMessage(hwndSink, UM_CONNECTINGTOSERVER, 0, 0);
+	if (! HttpSendRequestEx(hRequest, &InetBuf, NULL, 0, 0))
+		goto inet_error;
+
+	if (hwndSink)
+		PostMessage(hwndSink, UM_SENDINGREPORT, 0, 0);
+	for (;;)
+	{
+		if (WaitForSingleObject(pTransferThreadParams->GetCancellationEvent(), 0) == WAIT_OBJECT_0)
+		{
+			pTransferThreadParams->SetErrorCode(ERROR_OPERATION_ABORTED);
+			return ERROR_OPERATION_ABORTED;
+		}
+		DWORD dwBytesRead = 0;
+		if (! ReadFile(hFile, arrBuffer, sizeof(arrBuffer), &dwBytesRead, NULL))
+		{
+			dwErrorCode = GetLastError();
+			pTransferThreadParams->SetErrorCode(dwErrorCode);
+			return dwErrorCode;
+		}
+		if (dwBytesRead == 0)
+			break;
+		for (DWORD dwPos = 0; dwPos < dwBytesRead; )
+		{
+			DWORD dwBytesWritten = 0;
+			if (! InternetWriteFile(hRequest, arrBuffer + dwPos, dwBytesRead - dwPos, &dwBytesWritten))
+				goto inet_error;
+			dwPos += dwBytesWritten;
+		}
+	}
+
+	if (hwndSink)
+		PostMessage(hwndSink, UM_CHECKINGERRORSTATUS, 0, 0);
+	if (! HttpEndRequest(hRequest, NULL, 0, 0))
+		goto inet_error;
+	return CheckHttpStatus(hRequest, pTransferThreadParams);
+
+inet_error:
+	dwErrorCode = GetLastError();
+	SetInternetErrorMessage(pTransferThreadParams, dwErrorCode);
+	return dwErrorCode;
+}
+
+/**
+ * @brief Upload bug report with HTTP PUT request.
+ * @param pszSupportUrl - URL address of the folder on the server.
+ * @param pTransferThreadParams - thread parameters.
+ * @return error code.
+ */
+static DWORD HTTPPutReport(PCTSTR pszSupportUrl, CTransferThreadParams* pTransferThreadParams)
+{
+	DWORD dwErrorCode = ERROR_SUCCESS;
+	TCHAR szHostName[INTERNET_MAX_HOST_NAME_LENGTH], szUrlPath[INTERNET_MAX_PATH_LENGTH];
+	URL_COMPONENTS urlComponents;
+	ZeroMemory(&urlComponents, sizeof(urlComponents));
+	urlComponents.dwStructSize = sizeof(urlComponents);
+	urlComponents.lpszHostName = szHostName;
+	urlComponents.dwHostNameLength = countof(szHostName);
+	urlComponents.lpszUrlPath = szUrlPath;
+	urlComponents.dwUrlPathLength = countof(szUrlPath);
+	if (! InternetCrackUrl(pszSupportUrl, 0, 0, &urlComponents))
+	{
+		dwErrorCode = GetLastError();
+		SetInternetErrorMessage(pTransferThreadParams, dwErrorCode);
+		return dwErrorCode;
+	}
+
+	// <folder>/<report file name>
+	PCTSTR pszFileName = PathFindFileName(g_szInternalReportFilePath);
+	size_t nPathLength = _tcslen(szUrlPath);
+	bool bAddSlash = nPathLength == 0 || szUrlPath[nPathLength - 1] != _T('/');
+	if (nPathLength + bAddSlash + _tcslen(pszFileName) >= countof(szUrlPath))
+	{
+		pTransferThreadParams->SetErrorCode(ERROR_BUFFER_OVERFLOW);
+		return ERROR_BUFFER_OVERFLOW;
+	}
+	if (bAddSlash)
+		_tcscat_s(szUrlPath, countof(szUrlPath), _T("/"));
+	_tcscat_s(szUrlPath, countof(szUrlPath), pszFileName);
+
+	HANDLE hFile = CreateFile(g_szInternalReportFilePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (hFile == INVALID_HANDLE_VALUE)
+	{
+		dwErrorCode = GetLastError();
+		pTransferThreadParams->SetErrorCode(dwErrorCode);
+		return dwErrorCode;
+	}
+
+	HINTERNET hConnection = NULL, hRequest = NULL;
+	HINTERNET hSession = InternetOpen(BUGTRAP_TITLE, INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+	if (hSession != NULL)
+	{
+		// The crashed application waits for this thread, don't let it hang on a dead connection.
+		DWORD dwTimeout = 30000, dwRetries = 1;
+		InternetSetOption(hSession, INTERNET_OPTION_CONNECT_TIMEOUT, &dwTimeout, sizeof(dwTimeout));
+		InternetSetOption(hSession, INTERNET_OPTION_SEND_TIMEOUT, &dwTimeout, sizeof(dwTimeout));
+		InternetSetOption(hSession, INTERNET_OPTION_RECEIVE_TIMEOUT, &dwTimeout, sizeof(dwTimeout));
+		InternetSetOption(hSession, INTERNET_OPTION_CONNECT_RETRIES, &dwRetries, sizeof(dwRetries));
+		hConnection = InternetConnect(hSession, szHostName, urlComponents.nPort, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+	}
+	if (hConnection != NULL)
+	{
+		DWORD dwFlags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI |
+		                INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_NO_AUTO_REDIRECT;
+		if (urlComponents.nScheme == INTERNET_SCHEME_HTTPS)
+			dwFlags |= INTERNET_FLAG_SECURE;
+		hRequest = HttpOpenRequest(hConnection, _T("PUT"), szUrlPath, NULL, NULL, NULL, dwFlags, 0);
+	}
+	if (hRequest != NULL)
+		dwErrorCode = HTTPPutFile(hRequest, hFile, pTransferThreadParams);
+	else
+	{
+		dwErrorCode = GetLastError();
+		SetInternetErrorMessage(pTransferThreadParams, dwErrorCode);
+	}
+
+	if (hRequest != NULL)
+		InternetCloseHandle(hRequest);
+	if (hConnection != NULL)
+		InternetCloseHandle(hConnection);
+	if (hSession != NULL)
+		InternetCloseHandle(hSession);
+	CloseHandle(hFile);
+	return dwErrorCode;
+}
+
+/**
  * @brief Submit bug report through HTTP protocol to BugTrap server.
  * @param pszSupportUrl - support URL address.
  * @param pTransferThreadParams - thread parameters.
@@ -970,6 +1143,8 @@ static DWORD HTTPSendReport(PCTSTR pszSupportUrl, CTransferThreadParams* pTransf
 #endif
 												if (! HttpEndRequest(hRequest, NULL, 0, NULL))
 													dwErrorCode = WaitForPendingInternetRequest(pTransferThreadParams);
+												if (dwErrorCode == ERROR_SUCCESS)
+													dwErrorCode = CheckHttpStatus(hRequest, pTransferThreadParams);
 #ifdef _DEBUG
 												if (dwErrorCode == ERROR_SUCCESS)
 												{
@@ -1095,7 +1270,8 @@ static UINT CALLBACK TransferThreadProc(PVOID pParam)
 			static const size_t nHttpsPrefixLength = countof(szHttpsPrefix) - 1;
 			if (_tcsnicmp(g_szSupportHost, szHttpPrefix, nHttpPrefixLength) == 0
 				|| _tcsnicmp(g_szSupportHost, szHttpsPrefix, nHttpsPrefixLength) == 0)
-				dwErrorCode = HTTPSendReport(g_szSupportHost, pTransferThreadParams);
+				dwErrorCode = (g_dwFlags & BTF_HTTPPUT) ? HTTPPutReport(g_szSupportHost, pTransferThreadParams) :
+				                                          HTTPSendReport(g_szSupportHost, pTransferThreadParams);
 			else
 				dwErrorCode = WSASendReport(g_szSupportHost, pTransferThreadParams);
 		}
@@ -1392,7 +1568,14 @@ static void ExecuteHandlerAction(void)
 			MailTempReport(NULL);
 			break;
 		case BTA_SENDREPORT:
-			SendTempReport(NULL);
+			if (! SendTempReport(NULL))
+			{
+				// Don't lose the report if it can't be sent.
+				TCHAR szReportFilePath[MAX_PATH];
+				PCTSTR pszReportFilePath = GetReportFileName(NULL, szReportFilePath);
+				CreateParentFolder(pszReportFilePath);
+				CopyFile(g_szInternalReportFilePath, pszReportFilePath, FALSE);
+			}
 			break;
 		case BTA_SHOWUI:
 			if (g_pResManager)
