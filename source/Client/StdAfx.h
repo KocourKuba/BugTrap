@@ -20,25 +20,17 @@
 
 #define WIN32_LEAN_AND_MEAN		// Exclude rarely-used stuff from Windows headers
 
-/// Comment out this if you don't want to use VDMDBG at all
-//#define USE_VDMDBG
 /// Comment out this if you don't want to read image header
 //#define READ_IMAGEHEADER
-
-#ifdef _WIN64
- #undef USE_VDMDBG
-#endif
 
 #include <windows.h>
 #include <windowsx.h>
 #include <tchar.h>
 #include <winsock2.h>
 #include <shellapi.h>
-#include <psapi.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <stdlib.h>
-#include <psapi.h>
 #include <tlhelp32.h>
 #include <dbghelp.h>
 #include <shlobj.h>
@@ -52,10 +44,6 @@
 #include <zip.h>
 #include <stdio.h>
 #include <new.h>
-
-#ifdef USE_VDMDBG
- #include <vdmdbg.h>
-#endif
 
 struct _IMAGELIST { }; // unresolved typeref token
 

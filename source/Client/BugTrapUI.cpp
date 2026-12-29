@@ -27,9 +27,7 @@
 #include "MemStream.h"
 #include "VersionInfoString.h"
 
-#if WINVER >= 0x600
 #include <ws2tcpip.h>
-#endif
 
 #ifdef _MANAGED
 #include "NetThunks.h"
@@ -183,7 +181,7 @@ BOOL MailTempReportEx(HWND hwndParent)
 			wait.BeginWait();
 		TCHAR szURLString[MAX_PATH];
 		GetDefaultMailURL(szURLString, countof(szURLString));
-		bResult = ShellExecute(NULL, _T("open"), szURLString, NULL, NULL, SW_SHOWDEFAULT) == ERROR_SUCCESS;
+		bResult = (INT_PTR)ShellExecute(NULL, _T("open"), szURLString, NULL, NULL, SW_SHOWDEFAULT) > 32; // values up to 32 are error codes
 	}
 	if (g_bShowUI)
 	{
@@ -300,9 +298,6 @@ static DWORD WaitForPendingSocketRequest(CTransferThreadParams* pTransferThreadP
  */
 static DWORD WSASendReport(PCTSTR pszHostName, CTransferThreadParams* pTransferThreadParams)
 {
-	typedef BOOL (WINAPI *PFCancelIo)(HANDLE hFile); /// Type definition of pointer to CancelIO() function.
-	HMODULE hKernelDll = GetModuleHandle(_T("KERNEL32.DLL"));
-	PFCancelIo FCancelIo = hKernelDll ? (PFCancelIo)GetProcAddress(hKernelDll, "CancelIo") : NULL;
 	HWND hwndSink = pTransferThreadParams->GetSinkWnd();
 
 	DWORD dwErrorCode = ERROR_SUCCESS;
@@ -345,17 +340,12 @@ static DWORD WSASendReport(PCTSTR pszHostName, CTransferThreadParams* pTransferT
 				ZeroMemory(&sockAddr, sizeof(sockAddr));
 				if (*pszHostNameA >= '0' && *pszHostNameA <= '9')
 				{
-#if WINVER >= 0x600
 					in_addr ipstr = { 0 };
 					inet_pton(AF_INET, pszHostNameA, &ipstr);
 					sockAddr.sin_addr.s_addr = ipstr.S_un.S_addr;
-#else
-					sockAddr.sin_addr.s_addr = inet_addr(pszHostNameA);
-#endif // WINVER
 				}
 				else
 				{
-#if WINVER >= 0x600
 					addrinfo* ai = NULL;
 					addrinfo hints = { 0 };
 					hints.ai_family = AF_INET;
@@ -375,12 +365,6 @@ static DWORD WSASendReport(PCTSTR pszHostName, CTransferThreadParams* pTransferT
 						}
 
 						sockAddr.sin_addr.s_addr = hostIP;
-#else
-					hostent* pHostEnt = gethostbyname(pszHostNameA);
-					if (pHostEnt != NULL)
-					{
-						CopyMemory(&sockAddr.sin_addr, pHostEnt->h_addr, pHostEnt->h_length);
-#endif // WINVER >= 0x600
 					}
 					else
 					{
@@ -529,10 +513,10 @@ end:
 						}
 						else
 						{
-							if (bConnected && FCancelIo)
+							if (bConnected)
 							{
 								// Cancel pending send operation.
-								FCancelIo((HANDLE)sock);
+								CancelIo((HANDLE)sock);
 							}
 							// Initiate abortive shutdown.
 							LINGER linger;

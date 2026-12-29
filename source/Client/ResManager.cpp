@@ -68,21 +68,6 @@ CResManager::CResManager(HWND hwndParent)
 	m_hDialogFont = CreateFontIndirect(&lf);
 
 	m_hHandCursor = LoadCursor(NULL, IDC_HAND);
-	if (! m_hHandCursor)
-	{
-		// Thanks to Paul DiLascia.
-		TCHAR szWinHelpPath[MAX_PATH];
-		GetWindowsDirectory(szWinHelpPath, countof(szWinHelpPath));
-		PathAppend(szWinHelpPath, _T("winhlp32.exe"));
-		HMODULE hWinHelp = LoadLibrary(szWinHelpPath);
-		if (hWinHelp)
-		{
-			HCURSOR hHandCursor = LoadCursor(hWinHelp, MAKEINTRESOURCE(106));
-			if (hHandCursor)
-				m_hHandCursor = CopyCursor(hHandCursor);
-			FreeLibrary(hWinHelp);
-		}
-	}
 	m_hArrowCursor = LoadCursor(NULL, IDC_ARROW);
 	m_hAppStartingCursor = LoadCursor(NULL, IDC_APPSTARTING);
 	m_hWaitCursor = LoadCursor(NULL, IDC_WAIT);

@@ -21,10 +21,7 @@
 #include "MemStream.h"
 #include "FileStream.h"
 
-#if WINVER >= 0x600
 #include <ws2tcpip.h>
-#endif
-
 #include <iowin32.h>
 
 #ifdef _DEBUG
@@ -239,10 +236,6 @@ void CSymEngine::ResetEngineParameters(void)
  */
 CSymEngine::CSymEngine(const CEngineParams& rParams)
 {
-	static const TCHAR szKernelDll[] = _T("KERNEL32.DLL");
-	m_hKernelDll = GetModuleHandle(szKernelDll);
-	FOpenThread = m_hKernelDll ? (PFOpenThread)GetProcAddress(m_hKernelDll, "OpenThread") : NULL;
-
 	static const TCHAR szDbgHelpDll[] = _T("DBGHELP.DLL");
 	TCHAR szDbgHelpPath[MAX_PATH];
 	GetModuleFileName(g_hInstance, szDbgHelpPath, countof(szDbgHelpPath));
@@ -1198,9 +1191,6 @@ void CSymEngine::GetOsInfo(COsInfo& rOsInfo)
 		case MAKELONG(1, 6):
 			rOsInfo.m_pszWinVersion = bServer ? _T("Windows Server 2008 R2") : _T("Windows 7");
 			break;
-		case MAKELONG(0, 6):
-			rOsInfo.m_pszWinVersion = bServer ? _T("Windows Server 2008") : _T("Windows Vista");
-			break;
 		}
 		_stprintf_s(rOsInfo.m_szSPVersion, countof(rOsInfo.m_szSPVersion), _T("%ls"), osvi.szCSDVersion);
 		_ultot_s(dwBuild, rOsInfo.m_szBuildNumber, countof(rOsInfo.m_szBuildNumber), 10);
@@ -1291,21 +1281,6 @@ void CSymEngine::GetMemString(CUTF8EncStream& rEncStream)
 	TCHAR szMemString[256];
 	GetMemString(szMemString, countof(szMemString));
 	rEncStream.WriteUTF8Bin(szMemString);
-}
-
-/**
- * @param pDestination - destination address.
- * @param pSource - source address.
- * @param dwSize - number of bytes to copy.
- */
-void CSymEngine::SafeCopy(PVOID pDestination, PVOID pSource, DWORD dwSize)
-{
-	__try {
-		for (DWORD dwBytePos = 0; dwBytePos < dwSize; ++dwBytePos)
-			((PBYTE)pDestination)[dwBytePos] = ((PBYTE)pSource)[dwBytePos];
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		// do nothing - just ignore the exception...
-	}
 }
 
 /**
@@ -1420,15 +1395,7 @@ BOOL CSymEngine::InitStackTrace(LPSTACKFRAME64 pStackFrame)
 	if (m_pExceptionPointers != NULL)
 	{
 		// It's necessary to make a copy of CONTEXT structure because StackWalk64() changes it.
-		// However this line of code doesn't work on Windows 9x:
-		//   m_StartExceptionContext = *m_pExceptionPointers->ContextRecord;
-		// I think the size of CONTEXT structure was increased since Windows 9x
-		// and m_pExceptionPointers->ContextRecord points to smaller buffer.
-		// Windows 9x considers such copy attempt as access violation, so it's safer
-		// to define custom copy function and catch there all errors. It's not the
-		// problem to copy smaller chunk to larger buffer, because Windows 9x uses
-		// only properly copied part of larger memory block.
-		SafeCopy(&m_StartExceptionContext, m_pExceptionPointers->ContextRecord, sizeof(m_StartExceptionContext));
+		m_StartExceptionContext = *m_pExceptionPointers->ContextRecord;
 	}
 	else
 	{
@@ -1532,17 +1499,9 @@ BOOL CSymEngine::InitStackTrace(HANDLE hThread)
 	{
 		hThread = GetCurrentThread();
 		// It's necessary to make a copy of CONTEXT structure because StackWalk64() changes it.
-		// However this line of code doesn't work on Windows 9x:
-		//   m_swContext.m_context = *m_pExceptionPointers->ContextRecord;
-		// I think the size of CONTEXT structure was increased since Windows 9x
-		// and m_pExceptionPointers->ContextRecord points to smaller buffer.
-		// Windows 9x considers such copy attempt as access violation, so it's safer
-		// to define custom copy function and catch there all errors. It's not the
-		// problem to copy smaller chunk to larger buffer, because Windows 9x uses
-		// only properly copied part of larger memory block.
 		if (m_eExceptionType == WIN32_EXCEPTION)
 		{
-			SafeCopy(&m_swContext.m_context, m_pExceptionPointers->ContextRecord, sizeof(m_swContext.m_context));
+			m_swContext.m_context = *m_pExceptionPointers->ContextRecord;
 		}
 		else
 			m_swContext.m_context = m_StartExceptionContext;
@@ -2080,9 +2039,6 @@ void CSymEngine::GetNetStackTrace(CXmlWriter& rXmlWriter)
  */
 void CSymEngine::GetWin32ThreadsList(CUTF8EncStream& rEncStream, CEnumProcess* pEnumProcess)
 {
-	if (! FOpenThread)
-		return;
-
 	static const CHAR szSuspendedStateMsg[] = "Suspended Thread";
 	static const CHAR szRunningStateMsg[] = "Running Thread";
 	static const CHAR szActiveStateMsg[] = "Active Thread";
@@ -2108,7 +2064,7 @@ void CSymEngine::GetWin32ThreadsList(CUTF8EncStream& rEncStream, CEnumProcess* p
 			}
 			else
 			{
-				HANDLE hThread = FOpenThread(THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME, FALSE, thr.m_dwThreadID);
+				HANDLE hThread = OpenThread(THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME, FALSE, thr.m_dwThreadID);
 				if (hThread == NULL)
 					continue;
 				pszThreadStatus = GetThreadSuspendCount(hThread) ? szSuspendedStateMsg : szRunningStateMsg;
@@ -2126,9 +2082,6 @@ void CSymEngine::GetWin32ThreadsList(CUTF8EncStream& rEncStream, CEnumProcess* p
  */
 void CSymEngine::GetWin32ThreadsList(CXmlWriter& rXmlWriter, CEnumProcess* pEnumProcess)
 {
-	if (! FOpenThread)
-		return;
-
 	static const TCHAR szSuspendedState[] = _T("suspended");
 	static const TCHAR szRunningState[] = _T("running");
 	static const TCHAR szActiveState[] = _T("active");
@@ -2153,7 +2106,7 @@ void CSymEngine::GetWin32ThreadsList(CXmlWriter& rXmlWriter, CEnumProcess* pEnum
 			}
 			else
 			{
-				HANDLE hThread = FOpenThread(THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME, FALSE, thr.m_dwThreadID);
+				HANDLE hThread = OpenThread(THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME, FALSE, thr.m_dwThreadID);
 				if (hThread == NULL)
 					continue;
 				pszThreadStatus = GetThreadSuspendCount(hThread) ? szSuspendedState : szRunningState;
@@ -2213,7 +2166,6 @@ void CSymEngine::GetComputerIPs(CStrStream& rStream)
 		CHAR szHostName[256];
 		if (gethostname(szHostName, countof(szHostName)) == ERROR_SUCCESS)
 		{
-#if WINVER >= 0x600
 			addrinfo* ai = nullptr;
 			addrinfo hints = { 0 };
 			hints.ai_family = AF_INET;
@@ -2236,26 +2188,6 @@ void CSymEngine::GetComputerIPs(CStrStream& rStream)
 				}
 				freeaddrinfo(ai);
 			}
-#else
-			hostent* pHostEnt = gethostbyname(szHostName);
-			if (pHostEnt != NULL && pHostEnt->h_addrtype == AF_INET)
-			{
-				DWORD dwAddrPos = 0;
-				for (;;)
-				{
-					void* pIPAddr = pHostEnt->h_addr_list[dwAddrPos];
-					if (pIPAddr == NULL)
-						break;
-					IN_ADDR sin_addr;
-					CopyMemory(&sin_addr, pIPAddr, pHostEnt->h_length);
-					char* pszIPAddrA = inet_ntoa(sin_addr);
-					if (dwAddrPos)
-						rStream << _T(", ");
-					rStream << pszIPAddrA;
-					++dwAddrPos;
-				}
-			}
-#endif // WINVER >= 0x600
 		}
 		WSACleanup();
 	}
@@ -2282,7 +2214,6 @@ void CSymEngine::GetComputerIPs(CXmlWriter& rXmlWriter)
 		CHAR szHostName[256];
 		if (gethostname(szHostName, countof(szHostName)) == ERROR_SUCCESS)
 		{
-#if WINVER >= 0x600
 			addrinfo* ai = nullptr;
 			addrinfo hints = { 0 };
 			hints.ai_family = AF_INET;
@@ -2303,33 +2234,6 @@ void CSymEngine::GetComputerIPs(CXmlWriter& rXmlWriter)
 				freeaddrinfo(ai);
 				rXmlWriter.WriteEndElement(); // </ips>
 			}
-#else
-			hostent* pHostEnt = gethostbyname(szHostName);
-			if (pHostEnt != NULL && pHostEnt->h_addrtype == AF_INET)
-			{
-				rXmlWriter.WriteStartElement(_T("ips")); // <ips>
-				DWORD dwAddrPos = 0;
-				for (;;)
-				{
-					void* pIPAddr = pHostEnt->h_addr_list[dwAddrPos];
-					if (pIPAddr == NULL)
-						break;
-					IN_ADDR sin_addr;
-					CopyMemory(&sin_addr, pIPAddr, pHostEnt->h_length);
-					char* pszIPAddrA = inet_ntoa(sin_addr);
-#ifdef _UNICODE
-					TCHAR szIPAddr[32];
-					MultiByteToWideChar(CP_ACP, 0, pszIPAddrA, -1, szIPAddr, countof(szIPAddr));
-					PWSTR pszIPAddr = szIPAddr;
-#else
-					PSTR pszIPAddr = pszIPAddrA;
-#endif // _UNICODE
-					rXmlWriter.WriteElementString(_T("ip"), pszIPAddr); // <ip>...</ip>
-					++dwAddrPos;
-				}
-				rXmlWriter.WriteEndElement(); // </ips>
-			}
-#endif // WINVER >= 0x600
 		}
 		WSACleanup();
 	}

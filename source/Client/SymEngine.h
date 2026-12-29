@@ -46,8 +46,6 @@ typedef BOOL (WINAPI *PFStackWalk64)(DWORD dwMachineType, HANDLE hProcess, HANDL
 typedef PVOID (WINAPI *PFSymFunctionTableAccess64)(HANDLE hProcess, DWORD64 AddrBase);
 /// Type definition of pointer to MiniDumpWriteDump() function.
 typedef BOOL (WINAPI *PFMiniDumpWriteDump)(HANDLE hProcess, DWORD ProcessId, HANDLE hFile, MINIDUMP_TYPE DumpType, CONST PMINIDUMP_EXCEPTION_INFORMATION ExceptionParam, CONST PMINIDUMP_USER_STREAM_INFORMATION UserEncoderParam, CONST PMINIDUMP_CALLBACK_INFORMATION CallbackParam);
-/// Opens an existing thread object.
-typedef HANDLE (WINAPI *PFOpenThread)(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwThreadId);
 
 /// Low-level wrapper for Debug Help API.
 class CSymEngine
@@ -375,8 +373,6 @@ private:
 	HANDLE m_hSymProcess;
 	/// Handle of DbgHelp.dll module.
 	HINSTANCE m_hDbgHelpDll;
-	/// Handle of Kernel32.dll module.
-	HINSTANCE m_hKernelDll;
 	/// Current exception information.
 	PEXCEPTION_POINTERS m_pExceptionPointers;
 	/// Date and time of the crash.
@@ -433,15 +429,11 @@ private:
 	PFSymFunctionTableAccess64 FSymFunctionTableAccess64;
 	/// Pointer to MiniDumpWriteDump() function.
 	PFMiniDumpWriteDump FMiniDumpWriteDump;
-	/// Pointer to OpenThread() function.
-	PFOpenThread FOpenThread;
 
 	/// Get string representation of system exception code.
 	static PCTSTR ConvertExceptionCodeToString(DWORD dwException);
 	/// Adapter for ReadProcessMemory() function called from StackWalk64() function.
 	static BOOL CALLBACK ReadProcessMemoryProc64(HANDLE hProcess, DWORD64 pBaseAddress, PVOID pBuffer, DWORD dwSize, PDWORD pdwNumberOfBytesRead);
-	/// Safely copy memory blocks.
-	static void SafeCopy(PVOID pDestination, PVOID pSource, DWORD dwSize);
 	/// Add new file to zip archive.
 	static BOOL AddFileToArchive(zipFile hZipFile, PCTSTR pszFilePath, PCTSTR pszFileName);
 	/// Adjust exception stack frame according to C++ exception.

@@ -63,11 +63,10 @@ static BOOL TransferStatusPane_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM /*
 		LoadString(g_hInstance, IDS_ERROR_TRANSFERFAILED, szMessageText, countof(szMessageText));
 		Stream << szMessageText << _T('\n');
 		PCTSTR pszErrorMessage = g_pTransferThreadParams->GetErrorMessage();
-		TCHAR szErrorMessageTemplate[256];
+		TCHAR szErrorMessageTemplate[256], szErrorMessage[256];
 		if (pszErrorMessage == NULL)
 		{
 			LoadString(g_hInstance, IDS_UNDEFINED_ERROR_EX, szErrorMessageTemplate, countof(szErrorMessageTemplate));
-			TCHAR szErrorMessage[256];
 			_stprintf_s(szErrorMessage, countof(szErrorMessage), szErrorMessageTemplate, dwErrorCode);
 			pszErrorMessage = szErrorMessage;
 		}
@@ -337,16 +336,7 @@ INT_PTR CALLBACK TransferProgressDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam,
 		hwndPane = GetDlgItem(hwndDlg, IDC_DIALOG_PANE);
 		if (hwndPane)
 		{
-			// on Windows 98 this causes an access violation in user32.dll
-			// why does it crash? - because this is Windows 98
-			//DestroyWindow(hwndPane);
-			// rather than destroying the window, let's hide it
-			ShowWindow(hwndPane, SW_HIDE);
-			// stop progress animation
-			StopProgressAnimation(hwndPane);
-			// and of course panel ID should be changed to avoid conflicts
-			SetWindowLongPtr(hwndPane, GWL_ID, -1);
-			// finally we can create a new panel
+			DestroyWindow(hwndPane);
 			hwndPane = CreateDialogPane(hwndDlg, IDD_TRANSFERSTATUS_PANE, TransferStatusPaneProc, wParam);
 			if (hwndPane)
 			{

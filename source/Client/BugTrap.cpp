@@ -44,7 +44,7 @@ static BOOL g_bLoggingEnabled = FALSE;
 /// Number of active request to logging functions from different threads.
 static DWORD g_dwNumLogRequests = 0;
 /// Array of pointers to log descriptors.
-static CArray<CLogFile*, CDynamicTraits<CLogFile*> > g_arrLogFiles;
+static CArray<CLogFile*, CDynamicTraits<CLogFile*> > g_arrLogFiles; // log handle is a position + 1, closed files are NULL
 /// Old filter of unhandled exception.
 static PTOP_LEVEL_EXCEPTION_FILTER g_pfnOldExceptionFilter = NULL;
 /// Table of modules that import SetUnhandledExceptionFilter() function.
@@ -130,7 +130,8 @@ static void SaveLogFiles(bool bCrash)
 	for (size_t iLogFilePos = 0; iLogFilePos < iNumLogFiles; ++iLogFilePos)
 	{
 		CLogFile* pLogFile = g_arrLogFiles[iLogFilePos];
-		_ASSERTE(pLogFile != NULL);
+		if (pLogFile == NULL)
+			continue; // closed log file
 		pLogFile->SaveEntries(bCrash);
 		pLogFile->Close();
 	}
@@ -1431,7 +1432,7 @@ extern "C" BUGTRAP_API INT_PTR APIENTRY BT_OpenLogFile(PCTSTR pszLogFileName, BU
 		_ASSERT(FALSE);
 		return NULL;
 	}
-	size_t nCount = 0;
+	size_t nHandle = 0;
 	if (pLogFile != NULL)
 	{
 		EnterLogFunction();
@@ -1441,18 +1442,25 @@ extern "C" BUGTRAP_API INT_PTR APIENTRY BT_OpenLogFile(PCTSTR pszLogFileName, BU
 			pLogFile->LoadEntries())
 		{
 			EnterCriticalSection(&g_csMutualLogAccess);
-			g_arrLogFiles.AddItem(pLogFile);
-			nCount = g_arrLogFiles.GetCount();
+			// Reuse position of a closed file.
+			size_t nItemPos = 0, nItemCount = g_arrLogFiles.GetCount();
+			while (nItemPos < nItemCount && g_arrLogFiles[nItemPos] != NULL)
+				++nItemPos;
+			if (nItemPos < nItemCount)
+				g_arrLogFiles[nItemPos] = pLogFile;
+			else
+				g_arrLogFiles.AddItem(pLogFile);
+			nHandle = nItemPos + 1;
 			LeaveCriticalSection(&g_csMutualLogAccess);
 		}
 		LeaveLogFunction();
 	}
-	if (nCount == 0)
+	if (nHandle == 0)
 	{
 		delete pLogFile;
 		pLogFile = NULL;
 	}
-	return nCount;
+	return nHandle;
 }
 
 /**
@@ -1462,10 +1470,14 @@ extern "C" BUGTRAP_API INT_PTR APIENTRY BT_OpenLogFile(PCTSTR pszLogFileName, BU
 extern "C" BUGTRAP_API BOOL APIENTRY BT_CloseLogFile(INT_PTR iHandle)
 {
 	BT_FlushLogFile(iHandle);
-	// remove file entry from the list
+	// free file entry, its position is kept because handles of other files depend on it
 	EnterCriticalSection(&g_csMutualLogAccess);
 	if (iHandle >= 1 && iHandle <= (INT_PTR)g_arrLogFiles.GetCount())
-		g_arrLogFiles.DeleteItem(iHandle-1);
+	{
+		CLogFile*& rpLogFile = g_arrLogFiles[(size_t)(iHandle - 1)];
+		delete rpLogFile;
+		rpLogFile = NULL;
+	}
 	LeaveCriticalSection(&g_csMutualLogAccess);
 	return TRUE;
 }
