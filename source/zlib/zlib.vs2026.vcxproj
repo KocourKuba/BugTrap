@@ -390,9 +390,11 @@
     <ClInclude Include="include\inffixed.h" />
     <ClInclude Include="include\inflate.h" />
     <ClInclude Include="include\inftrees.h" />
+    <ClInclude Include="include\ints.h" />
     <ClInclude Include="include\ioapi.h" />
     <ClInclude Include="include\iowin32.h" />
     <ClInclude Include="include\mztools.h" />
+    <ClInclude Include="include\skipset.h" />
     <ClInclude Include="include\trees.h" />
     <ClInclude Include="include\unzip.h" />
     <ClInclude Include="include\zconf.h" />
