@@ -842,6 +842,17 @@ BUGTRAP_API LONG CALLBACK BT_CppFilter(PEXCEPTION_POINTERS pExceptionPointers);
  * @note Don't call this function directly in your code.
  */
 BUGTRAP_API void CDECL BT_CallCppFilter(void);
+/**
+ * @brief Exception codes used to report errors detected by C runtime.
+ */
+#define BTEC_ABORT             0x40000015 // STATUS_FATAL_APP_EXIT
+#define BTEC_INVALID_PARAMETER 0xC0000417 // STATUS_INVALID_CRUNTIME_PARAMETER
+#define BTEC_PURE_CALL         0xE0425401
+/**
+ * @brief Raises exception with the specified code and passes it to BugTrap. Used by BT_SetCrtHandlers().
+ * @note Don't call this function directly in your code.
+ */
+BUGTRAP_API void CDECL BT_CallCrtFilter(DWORD dwExceptionCode);
 
 #ifdef _MANAGED
 /**
@@ -871,6 +882,38 @@ BUGTRAP_API void CDECL BT_CallNetFilter(void);
 #ifdef __cplusplus
 }
 #endif // __cplusplus
+
+#if defined __cplusplus && ! defined _MANAGED
+ #include <stdlib.h>
+ #include <signal.h>
+
+inline void __cdecl BT_AbortHandler(int /*nSignal*/)
+{
+	BT_CallCrtFilter(BTEC_ABORT);
+}
+
+inline void __cdecl BT_InvalidParameterHandler(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t)
+{
+	BT_CallCrtFilter(BTEC_INVALID_PARAMETER);
+}
+
+inline void __cdecl BT_PureCallHandler(void)
+{
+	BT_CallCrtFilter(BTEC_PURE_CALL);
+}
+
+/**
+ * @brief Reports abort(), invalid parameters of C runtime functions and pure virtual calls,
+ * which never reach the unhandled exception filter. Call it once per process.
+ * It is an inline function because handlers must be installed in C runtime used by the application.
+ */
+inline void BT_SetCrtHandlers(void)
+{
+	signal(SIGABRT, BT_AbortHandler);
+	_set_invalid_parameter_handler(BT_InvalidParameterHandler);
+	_set_purecall_handler(BT_PureCallHandler);
+}
+#endif // __cplusplus && ! _MANAGED
 
 #ifdef __cplusplus
  #include "BTTrace.h"

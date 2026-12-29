@@ -1597,6 +1597,11 @@ static void ExecuteHandlerAction(void)
 			break;
 		}
 	}
+	else if (g_eActivityType == BTA_SENDREPORT)
+	{
+		// Temporary folder may be unavailable, try to store the report in the report folder.
+		SaveReport(NULL);
+	}
 	// Remove temporarily generated report files.
 	DeleteTempReport();
 }

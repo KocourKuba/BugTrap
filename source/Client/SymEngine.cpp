@@ -25,9 +25,7 @@
 #include <ws2tcpip.h>
 #endif
 
-#if NTDDI_VERSION >= 0x0A000000
-#include <VersionHelpers.h>
-#endif
+#include <iowin32.h>
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -46,25 +44,13 @@
  #error CPU architecture is not supported.
 #endif
 
-BOOL IsWindows11OrGreater()
-{
-	OSVERSIONINFOEXW osinfo = { sizeof(osinfo), HIBYTE(_WIN32_WINNT_WIN10), LOBYTE(_WIN32_WINNT_WIN10), 22000, 0, { 0 }, 0, 0 };
-	DWORDLONG const mask = VerSetConditionMask(
-		VerSetConditionMask(
-			VerSetConditionMask(
-				0, VER_MAJORVERSION, VER_GREATER_EQUAL),
-			VER_MINORVERSION, VER_GREATER_EQUAL),
-		VER_BUILDNUMBER, VER_GREATER_EQUAL);
-
-	return VerifyVersionInfoW(&osinfo, VER_MAJORVERSION | VER_MINORVERSION | VER_BUILDNUMBER, mask) != FALSE;
-}
-
 CSymEngine::CEngineParams::CEngineParams(void)
 {
 	GetLocalTime(&m_DateTime);
 	m_pExceptionPointers = NULL;
 	m_eExceptionType = NO_EXCEPTION;
 	m_dwLastError = NOERROR;
+	m_dwThreadID = GetCurrentThreadId();
 	MakeScreenShot();
 }
 
@@ -79,6 +65,7 @@ CSymEngine::CEngineParams::CEngineParams(PEXCEPTION_POINTERS pExceptionPointers,
 	GetLocalTime(&m_DateTime);
 	m_pExceptionPointers = pExceptionPointers;
 	m_eExceptionType = eExceptionType;
+	m_dwThreadID = GetCurrentThreadId();
 	::GetErrorInfo(0, &m_pErrorInfo);
 	MakeScreenShot();
 }
@@ -152,7 +139,7 @@ void CSymEngine::CSysErrorInfo::CopyData(const CSysErrorInfo& rErrorInfo)
 	if (rErrorInfo.m_pszMessageBuffer)
 	{
 		size_t nMessageSize = _tcslen(rErrorInfo.m_pszMessageBuffer) + 1;
-		m_pszMessageBuffer = (PTSTR)LocalAlloc(LMEM_FIXED, nMessageSize);
+		m_pszMessageBuffer = (PTSTR)LocalAlloc(LMEM_FIXED, nMessageSize * sizeof(TCHAR));
 		if (m_pszMessageBuffer)
 			_tcscpy_s(m_pszMessageBuffer, nMessageSize, rErrorInfo.m_pszMessageBuffer);
 	}
@@ -219,6 +206,7 @@ void CSymEngine::SetEngineParameters(const CEngineParams& rParams)
 {
 	m_pExceptionPointers = rParams.m_pExceptionPointers;
 	m_dwLastError = rParams.m_dwLastError;
+	m_dwExceptionThreadID = rParams.m_dwThreadID;
 	m_DateTime = rParams.m_DateTime;
 	m_eExceptionType = rParams.m_eExceptionType;
 	m_dwExceptionAddress = m_pExceptionPointers != NULL ? (DWORD64)m_pExceptionPointers->ExceptionRecord->ExceptionAddress : MAXULONG_PTR;
@@ -234,6 +222,7 @@ void CSymEngine::ResetEngineParameters(void)
 {
 	m_pExceptionPointers = NULL;
 	m_dwLastError = NOERROR;
+	m_dwExceptionThreadID = 0;
 	m_eExceptionType = NO_EXCEPTION;
 	m_dwExceptionAddress = MAXULONG_PTR;
 	m_pScreenShot = NULL;
@@ -265,6 +254,8 @@ CSymEngine::CSymEngine(const CEngineParams& rParams)
 		m_hDbgHelpDll = LoadLibrary(szDbgHelpDll);
 
 	m_hSymProcess = NULL;
+	m_dwNumThreadFrames = 0;
+	m_bThreadFrames = FALSE;
 #ifdef _MANAGED
 	m_pNetStackTrace = NULL;
 #endif
@@ -573,6 +564,10 @@ PCTSTR CSymEngine::ConvertExceptionCodeToString(DWORD dwException)
 	CONVERT_EXCEPTION_CODE_TO_STRING(INVALID_DISPOSITION);
 	CONVERT_EXCEPTION_CODE_TO_STRING(GUARD_PAGE);
 	CONVERT_EXCEPTION_CODE_TO_STRING(INVALID_HANDLE);
+	case 0xE06D7363: return _T("CPP_EXCEPTION"); // thrown by Visual C++ runtime
+	case BTEC_ABORT: return _T("ABORT");
+	case BTEC_INVALID_PARAMETER: return _T("INVALID_CRT_PARAMETER");
+	case BTEC_PURE_CALL: return _T("PURE_VIRTUAL_CALL");
 	default: return NULL;
 	}
 
@@ -1170,248 +1165,46 @@ void CSymEngine::GetCpuString(CUTF8EncStream& rEncStream)
  */
 void CSymEngine::GetOsInfo(COsInfo& rOsInfo)
 {
-	static const TCHAR szUnknown[] = _T("Unknown");
-	static const TCHAR szWindowsNT351[] = _T("Windows NT 3.51");
-	static const TCHAR szWindowsNT40[] = _T("Windows NT 4.0");
-	static const TCHAR szWindows95[] = _T("Windows 95");
-	static const TCHAR szWindows98[] = _T("Windows 98");
-	static const TCHAR szWindowsMe[] = _T("Windows Me");
-	static const TCHAR szWindows2000[] = _T("Windows 2000");
-	static const TCHAR szWindowsXP[] = _T("Windows XP");
-	static const TCHAR szWindowsXPProX64[] = _T("Windows XP Professional x64 Edition");
-	static const TCHAR szWindowsVista[] = _T("Windows Vista");
-	static const TCHAR szWindows7[] = _T("Windows 7");
-	static const TCHAR szWindows8[] = _T("Windows 8");
-	static const TCHAR szWindows81[] = _T("Windows 8.1");
-	static const TCHAR szWindows10[] = _T("Windows 10");
-	static const TCHAR szWindows11[] = _T("Windows 11");
-	static const TCHAR szWindowsServer2003[] = _T("Windows Server 2003");
-	static const TCHAR szWindowsHomeServer[] = _T("Windows Home Server");
-	static const TCHAR szWindowsServer2003R2[] = _T("Windows Server 2003 R2");
-	static const TCHAR szWindowsServer2008[] = _T("Windows Server 2008");
-	static const TCHAR szWindowsServer2008R2[] = _T("Windows Server 2008 R2");
-	static const TCHAR szWindowsServer2012[] = _T("Windows Server 2012");
-	static const TCHAR szWindowsServer2012R2[] = _T("Windows Server 2012 R2");
-	static const TCHAR szWindowsServer2016[] = _T("Windows Server 2016");
-	static const TCHAR szWindowsServer2022[] = _T("Windows Server 2022");
+	rOsInfo.m_pszWinVersion = _T("Unknown");
 
-	rOsInfo.m_pszWinVersion = szUnknown;
-
-#if NTDDI_VERSION >= 0x0A000000
-	if (IsWindows11OrGreater())
+	// Unlike GetVersionEx() and VerifyVersionInfo(), RtlGetVersion() returns the real version
+	// even if the application manifest doesn't declare support of this Windows version.
+	typedef LONG (WINAPI *PFRtlGetVersion)(OSVERSIONINFOEXW*);
+	OSVERSIONINFOEXW osvi;
+	ZeroMemory(&osvi, sizeof(osvi));
+	osvi.dwOSVersionInfoSize = sizeof(osvi);
+	HMODULE hNtDll = GetModuleHandle(_T("NTDLL.DLL"));
+	PFRtlGetVersion FRtlGetVersion = hNtDll ? (PFRtlGetVersion)GetProcAddress(hNtDll, "RtlGetVersion") : NULL;
+	if (FRtlGetVersion != NULL && FRtlGetVersion(&osvi) == 0)
 	{
-		if (IsWindowsServer())
-			rOsInfo.m_pszWinVersion = szWindowsServer2022;
-		else
-			rOsInfo.m_pszWinVersion = szWindows11;
-	}
-	else if (IsWindows10OrGreater())
-	{
-		if (IsWindowsServer())
-			rOsInfo.m_pszWinVersion = szWindowsServer2016;
-		else
-			rOsInfo.m_pszWinVersion = szWindows10;
-	}
-	else if (IsWindows8Point1OrGreater())
-	{
-		if (IsWindowsServer())
-			rOsInfo.m_pszWinVersion = szWindowsServer2012R2;
-		else
-			rOsInfo.m_pszWinVersion = szWindows81;
-	}
-	else if (IsWindows8OrGreater())
-	{
-		if (IsWindowsServer())
-			rOsInfo.m_pszWinVersion = szWindowsServer2012;
-		else
-			rOsInfo.m_pszWinVersion = szWindows8;
-	}
-	else if (IsWindows7OrGreater())
-	{
-		if (IsWindowsServer())
-			rOsInfo.m_pszWinVersion = szWindowsServer2008R2;
-		else
-			rOsInfo.m_pszWinVersion = szWindows7;
-	}
-	else if (IsWindowsVistaOrGreater())
-	{
-		if (IsWindowsServer())
-			rOsInfo.m_pszWinVersion = szWindowsServer2008;
-		else
-			rOsInfo.m_pszWinVersion = szWindowsVista;
-	}
-	else if (IsWindowsXPOrGreater())
-	{
-		if (IsWindowsServer())
-			rOsInfo.m_pszWinVersion = szWindowsServer2003;
-		else
-			rOsInfo.m_pszWinVersion = szWindowsXP;
-	}
-
-
-	//What will be the return value from this method
-	DWORD dwCurrentBuild = 0;
-	HKEY hCurrentVersion = nullptr;
-	if (RegOpenKeyEx(HKEY_LOCAL_MACHINE, _T("Software\\Microsoft\\Windows NT\\CurrentVersion"), 0, KEY_READ | KEY_WOW64_64KEY, &hCurrentVersion) == ERROR_SUCCESS)
-	{
-
-		BYTE byData[128] = {};
-		memset(byData, 0, sizeof(byData));
-		DWORD dwType = 0;
-		DWORD dwSize = sizeof(byData);
-		if (::RegQueryValueEx(hCurrentVersion, _T("CurrentBuildNumber"), nullptr, &dwType, byData, &dwSize) == ERROR_SUCCESS)
-			dwCurrentBuild = _ttoi((TCHAR*)byData);
-
-		//Don't forget to close the registry key we were using
-		RegCloseKey(hCurrentVersion);
-	}
-
-	_ultot_s(dwCurrentBuild, rOsInfo.m_szBuildNumber, countof(rOsInfo.m_szBuildNumber), 10);
-#else
-	OSVERSIONINFOEX osvi = { sizeof( OSVERSIONINFOEX ) };
-	GetVersionEx((OSVERSIONINFO*)&osvi);
-
-	SYSTEM_INFO sysi = {};
-	GetSystemInfo(&sysi);
-
-	switch (osvi.dwMajorVersion)
-	{
-	case 3:
-		if (osvi.dwMinorVersion == 51 && osvi.dwPlatformId == VER_PLATFORM_WIN32_NT)
-			rOsInfo.m_pszWinVersion = szWindowsNT351;
-		break;
-	case 4:
-		switch (osvi.dwMinorVersion)
+		const BOOL bServer = osvi.wProductType != VER_NT_WORKSTATION;
+		const DWORD dwBuild = osvi.dwBuildNumber;
+		switch (MAKELONG(osvi.dwMinorVersion, osvi.dwMajorVersion))
 		{
-		case 0:
-			if (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT)
-				rOsInfo.m_pszWinVersion = szWindowsNT40;
-			else if (osvi.dwPlatformId == VER_PLATFORM_WIN32_WINDOWS)
-				rOsInfo.m_pszWinVersion = szWindows95;
+		case MAKELONG(0, 10):
+			if (bServer)
+				rOsInfo.m_pszWinVersion = dwBuild >= 26100 ? _T("Windows Server 2025") :
+				                          dwBuild >= 20348 ? _T("Windows Server 2022") :
+				                          dwBuild >= 17763 ? _T("Windows Server 2019") : _T("Windows Server 2016");
+			else
+				rOsInfo.m_pszWinVersion = dwBuild >= 22000 ? _T("Windows 11") : _T("Windows 10");
 			break;
-		case 10:
-			if (osvi.dwPlatformId == VER_PLATFORM_WIN32_WINDOWS)
-				rOsInfo.m_pszWinVersion = szWindows98;
+		case MAKELONG(3, 6):
+			rOsInfo.m_pszWinVersion = bServer ? _T("Windows Server 2012 R2") : _T("Windows 8.1");
 			break;
-		case 90:
-			if (osvi.dwPlatformId == VER_PLATFORM_WIN32_WINDOWS)
-				rOsInfo.m_pszWinVersion = szWindowsMe;
+		case MAKELONG(2, 6):
+			rOsInfo.m_pszWinVersion = bServer ? _T("Windows Server 2012") : _T("Windows 8");
+			break;
+		case MAKELONG(1, 6):
+			rOsInfo.m_pszWinVersion = bServer ? _T("Windows Server 2008 R2") : _T("Windows 7");
+			break;
+		case MAKELONG(0, 6):
+			rOsInfo.m_pszWinVersion = bServer ? _T("Windows Server 2008") : _T("Windows Vista");
 			break;
 		}
-		break;
-	case 5:
-		if (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT)
-		{
-			switch (osvi.dwMinorVersion)
-			{
-			case 0:
-				rOsInfo.m_pszWinVersion = szWindows2000;
-				break;
-			case 1:
-				rOsInfo.m_pszWinVersion = szWindowsXP;
-				break;
-			case 2:
-				if (osvi.wProductType == VER_NT_WORKSTATION && sysi.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64)
-					rOsInfo.m_pszWinVersion = szWindowsXPProX64;
-				else if (osvi.wSuiteMask & VER_SUITE_WH_SERVER)
-					rOsInfo.m_pszWinVersion = szWindowsHomeServer;
-				else if (GetSystemMetrics(SM_SERVERR2) == 0)
-					rOsInfo.m_pszWinVersion = szWindowsServer2003;
-				else
-					rOsInfo.m_pszWinVersion = szWindowsServer2003R2;
-				break;
-			}
-		}
-		break;
-	case 6:
-		if (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT)
-		{
-			switch (osvi.dwMinorVersion)
-			{
-			case 0:
-				switch (osvi.wProductType)
-				{
-				case VER_NT_WORKSTATION:
-					rOsInfo.m_pszWinVersion = szWindowsVista;
-					break;
-				//case VER_NT_DOMAIN_CONTROLLER:
-				//case VER_NT_SERVER:
-				default:
-					rOsInfo.m_pszWinVersion = szWindowsServer2008;
-					break;
-				}
-				break;
-			case 1:
-				switch (osvi.wProductType)
-				{
-				case VER_NT_WORKSTATION:
-					rOsInfo.m_pszWinVersion = szWindows7;
-					break;
-				//case VER_NT_DOMAIN_CONTROLLER:
-				//case VER_NT_SERVER:
-				default:
-					rOsInfo.m_pszWinVersion = szWindowsServer2008R2;
-					break;
-				}
-				break;
-			case 2:
-				switch (osvi.wProductType)
-				{
-				case VER_NT_WORKSTATION:
-					rOsInfo.m_pszWinVersion = szWindows8;
-					break;
-					//case VER_NT_DOMAIN_CONTROLLER:
-					//case VER_NT_SERVER:
-				default:
-					rOsInfo.m_pszWinVersion = szWindowsServer2012;
-					break;
-				}
-				break;
-			case 3:
-				switch (osvi.wProductType)
-				{
-				case VER_NT_WORKSTATION:
-					rOsInfo.m_pszWinVersion = szWindows81;
-					break;
-					//case VER_NT_DOMAIN_CONTROLLER:
-					//case VER_NT_SERVER:
-				default:
-					rOsInfo.m_pszWinVersion = szWindowsServer2012R2;
-					break;
-				}
-				break;
-			}
-		}
-		break;
-	case 10:
-		if (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT)
-		{
-			switch (osvi.dwMinorVersion)
-			{
-			case 0:
-				switch (osvi.wProductType)
-				{
-				case VER_NT_WORKSTATION:
-					if (osvi.dwBuildNumber >= 22000)
-						rOsInfo.m_pszWinVersion = szWindows11;
-					else
-						rOsInfo.m_pszWinVersion = szWindows10;
-					break;
-				//case VER_NT_DOMAIN_CONTROLLER:
-				//case VER_NT_SERVER:
-				default:
-					rOsInfo.m_pszWinVersion = szWindowsServer2016;
-					break;
-				}
-				break;
-			}
-		}
-		break;
+		_stprintf_s(rOsInfo.m_szSPVersion, countof(rOsInfo.m_szSPVersion), _T("%ls"), osvi.szCSDVersion);
+		_ultot_s(dwBuild, rOsInfo.m_szBuildNumber, countof(rOsInfo.m_szBuildNumber), 10);
 	}
-
-	_tcscpy_s(rOsInfo.m_szSPVersion, countof(rOsInfo.m_szSPVersion), osvi.szCSDVersion);
-	_ultot_s(osvi.dwBuildNumber, rOsInfo.m_szBuildNumber, countof(rOsInfo.m_szBuildNumber), 10);
-#endif
 
 #ifdef _MANAGED
 	NetThunks::GetNetVersion(rOsInfo.m_szNetVersion, countof(rOsInfo.m_szNetVersion));
@@ -1648,11 +1441,93 @@ BOOL CSymEngine::InitStackTrace(LPSTACKFRAME64 pStackFrame)
 }
 
 /**
+ * The thread is suspended while its stack is unwound. It may own any lock, including the heap lock,
+ * so this function must not allocate memory or call DbgHelp until the thread is resumed.
+ * @param hThread - handle of examined thread (not the current one).
+ * @param pContext - receives thread context.
+ * @param arrFrames - receives instruction addresses.
+ * @param dwMaxFrames - maximum number of addresses.
+ * @return number of captured addresses.
+ */
+DWORD CSymEngine::CaptureThreadFrames(HANDLE hThread, PCONTEXT pContext, DWORD64* arrFrames, DWORD dwMaxFrames)
+{
+	DWORD dwNumFrames = 0;
+	if (SuspendThread(hThread) == (DWORD)-1)
+		return 0;
+	pContext->ContextFlags = CONTEXT_FULL;
+	if (GetThreadContext(hThread, pContext))
+	{
+		CONTEXT context = *pContext;
+		__try
+		{
+#if defined _M_IX86
+			arrFrames[dwNumFrames++] = context.Eip;
+			const DWORD* pFrame = (const DWORD*)context.Ebp;
+			while (pFrame != NULL && dwNumFrames < dwMaxFrames && pFrame[1] != 0)
+			{
+				arrFrames[dwNumFrames++] = pFrame[1];
+				const DWORD* pNextFrame = (const DWORD*)pFrame[0];
+				if (pNextFrame <= pFrame)
+					break;
+				pFrame = pNextFrame;
+			}
+#elif defined _M_X64
+			while (context.Rip != 0 && dwNumFrames < dwMaxFrames)
+			{
+				arrFrames[dwNumFrames++] = context.Rip;
+				const DWORD64 dwStackPointer = context.Rsp;
+				DWORD64 dwImageBase = 0;
+				PRUNTIME_FUNCTION pFunction = RtlLookupFunctionEntry(context.Rip, &dwImageBase, NULL);
+				if (pFunction != NULL)
+				{
+					PVOID pHandlerData = NULL;
+					DWORD64 dwEstablisherFrame = 0;
+					RtlVirtualUnwind(UNW_FLAG_NHANDLER, dwImageBase, context.Rip, pFunction, &context, &pHandlerData, &dwEstablisherFrame, NULL);
+				}
+				else if (dwNumFrames == 1)
+				{
+					// leaf function: return address is on the top of the stack
+					context.Rip = *(const DWORD64*)context.Rsp;
+					context.Rsp += sizeof(DWORD64);
+				}
+				else
+					break;
+				if (context.Rsp <= dwStackPointer)
+					break;
+			}
+#else
+ #error CPU architecture is not supported.
+#endif
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			// damaged stack - keep frames that have been already found
+		}
+	}
+	ResumeThread(hThread);
+	return dwNumFrames;
+}
+
+/**
+ * @param hThread - handle of examined thread (not the current one).
+ * @return number of times the thread has been suspended.
+ */
+DWORD CSymEngine::GetThreadSuspendCount(HANDLE hThread)
+{
+	DWORD dwSuspendCount = SuspendThread(hThread);
+	if (dwSuspendCount == (DWORD)-1)
+		return 0;
+	ResumeThread(hThread);
+	return dwSuspendCount;
+}
+
+/**
  * @param hThread - handle of examined thread; pass NULL if you want to get exception stack trace.
  * @return true if thread context was successfully resolved.
  */
 BOOL CSymEngine::InitStackTrace(HANDLE hThread)
 {
+	const BOOL bOtherThread = hThread != NULL;
 	if (! hThread)
 	{
 		hThread = GetCurrentThread();
@@ -1674,10 +1549,11 @@ BOOL CSymEngine::InitStackTrace(HANDLE hThread)
 	}
 	else
 	{
-		m_swContext.m_context.ContextFlags = CONTEXT_FULL;
-		if (! GetThreadContext(hThread, &m_swContext.m_context))
+		m_dwNumThreadFrames = CaptureThreadFrames(hThread, &m_swContext.m_context, m_arrThreadFrames, countof(m_arrThreadFrames));
+		if (m_dwNumThreadFrames == 0)
 			return FALSE;
 	}
+	m_bThreadFrames = bOtherThread;
 	m_swContext.m_hThread = hThread;
 	InitStackFrame(&m_swContext.m_stFrame, &m_swContext.m_context);
 	m_dwFrameCount = 0;
@@ -2220,7 +2096,8 @@ void CSymEngine::GetWin32ThreadsList(CUTF8EncStream& rEncStream, CEnumProcess* p
 		do
 		{
 			bool bActiveThread = thr.m_dwThreadID == dwCurrentThreadID;
-			if (m_pExceptionPointers != NULL && bActiveThread)
+			// Skip BugTrap's own thread and the interrupted thread, which is already in the report.
+			if (m_pExceptionPointers != NULL && (bActiveThread || thr.m_dwThreadID == m_dwExceptionThreadID))
 				continue;
 
 			PCSTR pszThreadStatus;
@@ -2234,9 +2111,8 @@ void CSymEngine::GetWin32ThreadsList(CUTF8EncStream& rEncStream, CEnumProcess* p
 				HANDLE hThread = FOpenThread(THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME, FALSE, thr.m_dwThreadID);
 				if (hThread == NULL)
 					continue;
-				pszThreadStatus = SuspendThread(hThread) ? szSuspendedStateMsg : szRunningStateMsg;
+				pszThreadStatus = GetThreadSuspendCount(hThread) ? szSuspendedStateMsg : szRunningStateMsg;
 				GetWin32StackTrace(rEncStream, thr.m_dwThreadID, hThread, pszThreadStatus);
-				ResumeThread(hThread);
 				CloseHandle(hThread);
 			}
 		}
@@ -2266,7 +2142,8 @@ void CSymEngine::GetWin32ThreadsList(CXmlWriter& rXmlWriter, CEnumProcess* pEnum
 		do
 		{
 			bool bActiveThread = thr.m_dwThreadID == dwCurrentThreadID;
-			if (m_pExceptionPointers != NULL && bActiveThread)
+			// Skip BugTrap's own thread and the interrupted thread, which is already in the report.
+			if (m_pExceptionPointers != NULL && (bActiveThread || thr.m_dwThreadID == m_dwExceptionThreadID))
 				continue;
 			PCTSTR pszThreadStatus;
 			if (bActiveThread)
@@ -2279,9 +2156,8 @@ void CSymEngine::GetWin32ThreadsList(CXmlWriter& rXmlWriter, CEnumProcess* pEnum
 				HANDLE hThread = FOpenThread(THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME, FALSE, thr.m_dwThreadID);
 				if (hThread == NULL)
 					continue;
-				pszThreadStatus = SuspendThread(hThread) ? szSuspendedState : szRunningState;
+				pszThreadStatus = GetThreadSuspendCount(hThread) ? szSuspendedState : szRunningState;
 				GetWin32StackTrace(rXmlWriter, thr.m_dwThreadID, hThread, pszThreadStatus);
-				ResumeThread(hThread);
 				CloseHandle(hThread);
 			}
 		}
@@ -2345,19 +2221,20 @@ void CSymEngine::GetComputerIPs(CStrStream& rStream)
 
 			if (0 == getaddrinfo(szHostName, nullptr, &hints, &ai))
 			{
-				for (int i = 0; ai; ai = ai->ai_next, i++)
+				BOOL bFirst = TRUE;
+				for (const addrinfo* pInfo = ai; pInfo; pInfo = pInfo->ai_next)
 				{
-					if (ai->ai_family == AF_INET)
+					if (pInfo->ai_family == AF_INET)
 					{
-						IN_ADDR sin_addr;
-						CopyMemory(&sin_addr, ai->ai_addr, ai->ai_addrlen);
 						char szBuf[16] = { 0 };
-						inet_ntop(AF_INET, &sin_addr, szBuf, 16);
-						rStream << _T(", ");
+						inet_ntop(AF_INET, &((const sockaddr_in*)pInfo->ai_addr)->sin_addr, szBuf, countof(szBuf));
+						if (! bFirst)
+							rStream << _T(", ");
 						rStream << szBuf;
-						break;
+						bFirst = FALSE;
 					}
 				}
+				freeaddrinfo(ai);
 			}
 #else
 			hostent* pHostEnt = gethostbyname(szHostName);
@@ -2414,24 +2291,16 @@ void CSymEngine::GetComputerIPs(CXmlWriter& rXmlWriter)
 			if (0 == getaddrinfo(szHostName, nullptr, &hints, &ai))
 			{
 				rXmlWriter.WriteStartElement(_T("ips")); // <ips>
-				for (int i = 0; ai; ai = ai->ai_next, i++)
+				for (const addrinfo* pInfo = ai; pInfo; pInfo = pInfo->ai_next)
 				{
-					if (ai->ai_family == AF_INET)
+					if (pInfo->ai_family == AF_INET)
 					{
-						IN_ADDR sin_addr;
-						CopyMemory(&sin_addr, ai->ai_addr, ai->ai_addrlen);
-						char szBuf[16] = { 0 };
-						inet_ntop(AF_INET, &sin_addr, szBuf, 16);
-#ifdef _UNICODE
-						TCHAR szIPAddr[32];
-						MultiByteToWideChar(CP_ACP, 0, szBuf, -1, szIPAddr, countof(szIPAddr));
-						PWSTR pszIPAddr = szIPAddr;
-#else
-						PSTR pszIPAddr = pszIPAddrA;
-#endif // _UNICODE
-						rXmlWriter.WriteElementString(_T("ip"), pszIPAddr); // <ip>...</ip>
+						TCHAR szIPAddr[16] = { 0 };
+						InetNtop(AF_INET, &((const sockaddr_in*)pInfo->ai_addr)->sin_addr, szIPAddr, countof(szIPAddr));
+						rXmlWriter.WriteElementString(_T("ip"), szIPAddr); // <ip>...</ip>
 					}
 				}
+				freeaddrinfo(ai);
 				rXmlWriter.WriteEndElement(); // </ips>
 			}
 #else
@@ -2653,8 +2522,7 @@ void CSymEngine::GetErrorLog(CUTF8EncStream& rEncStream, CEnumProcess* pEnumProc
 #endif
 		if (m_pExceptionPointers != NULL)
 		{
-			DWORD dwCurrentThreadID = GetCurrentThreadId();
-			GetWin32StackTrace(rEncStream, dwCurrentThreadID, NULL, szInterruptedStateMsg);
+			GetWin32StackTrace(rEncStream, m_dwExceptionThreadID, NULL, szInterruptedStateMsg);
 		}
 		if (pEnumProcess != NULL)
 			GetWin32ThreadsList(rEncStream, pEnumProcess);
@@ -3019,8 +2887,7 @@ void CSymEngine::GetErrorLog(CXmlWriter& rXmlWriter, CEnumProcess* pEnumProcess)
 		  rXmlWriter.WriteStartElement(_T("threads")); // <threads>
 		   if (m_pExceptionPointers != NULL)
 		   {
-			   DWORD dwCurrentThreadID = GetCurrentThreadId();
-			   GetWin32StackTrace(rXmlWriter, dwCurrentThreadID, NULL, szInterruptedState);
+			   GetWin32StackTrace(rXmlWriter, m_dwExceptionThreadID, NULL, szInterruptedState);
 		   }
 		   if (pEnumProcess != NULL)
 			   GetWin32ThreadsList(rXmlWriter, pEnumProcess);
@@ -3055,6 +2922,23 @@ void CSymEngine::GetErrorLog(CXmlWriter& rXmlWriter, CEnumProcess* pEnumProcess)
 }
 
 /**
+ * @brief Open archive by a path that may contain any Unicode characters.
+ * @param pszArchiveFileName - archive path.
+ * @param nAppendStatus - one of APPEND_STATUS_xxx values.
+ * @return archive handle or NULL.
+ */
+static zipFile OpenZipFile(PCTSTR pszArchiveFileName, int nAppendStatus)
+{
+	zlib_filefunc64_def FileFunc;
+#ifdef _UNICODE
+	fill_win32_filefunc64W(&FileFunc);
+#else
+	fill_win32_filefunc64A(&FileFunc);
+#endif
+	return zipOpen2_64(pszArchiveFileName, nAppendStatus, NULL, &FileFunc);
+}
+
+/**
  * @param hZipFile - zip archive handle.
  * @param pszFilePath - name of added file.
  * @param pszFileName - file name stored in archive.
@@ -3063,15 +2947,17 @@ void CSymEngine::GetErrorLog(CXmlWriter& rXmlWriter, CEnumProcess* pEnumProcess)
 BOOL CSymEngine::AddFileToArchive(zipFile hZipFile, PCTSTR pszFilePath, PCTSTR pszFileName)
 {
 	PCSTR pszFileNameA;
+	uLong uFlags = 0;
 #ifdef _UNICODE
-	CHAR szFileNameA[MAX_PATH];
-	WideCharToMultiByte(CP_ACP, 0, pszFileName, -1, szFileNameA, countof(szFileNameA), NULL, NULL);
+	CHAR szFileNameA[MAX_PATH * 3];
+	WideCharToMultiByte(CP_UTF8, 0, pszFileName, -1, szFileNameA, countof(szFileNameA), NULL, NULL);
 	pszFileNameA = szFileNameA;
+	uFlags = 1 << 11; // file name is in UTF-8
 #else
 	pszFileNameA = pszFileName;
 #endif
 	BOOL bResult = FALSE;
-	HANDLE hFile = CreateFile(pszFilePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	HANDLE hFile = CreateFile(pszFilePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (hFile != INVALID_HANDLE_VALUE)
 	{
 		DWORD dwFileSize = GetFileSize(hFile, NULL);
@@ -3079,7 +2965,8 @@ BOOL CSymEngine::AddFileToArchive(zipFile hZipFile, PCTSTR pszFilePath, PCTSTR p
 		PBYTE pFileBuffer = new BYTE[dwBufferSize];
 		if (pFileBuffer)
 		{
-			if (zipOpenNewFileInZip(hZipFile, pszFileNameA, NULL, NULL, 0, NULL, 0, NULL, Z_DEFLATED, Z_BEST_COMPRESSION) == Z_OK)
+			if (zipOpenNewFileInZip4(hZipFile, pszFileNameA, NULL, NULL, 0, NULL, 0, NULL, Z_DEFLATED, Z_BEST_COMPRESSION, 0,
+			                         -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, NULL, 0, 0, uFlags) == Z_OK)
 			{
 				bResult = TRUE;
 				for (;;)
@@ -3130,7 +3017,7 @@ BOOL CSymEngine::WriteDump(PCTSTR pszFileName)
 	if (m_pExceptionPointers != NULL)
 	{
 		MINIDUMP_EXCEPTION_INFORMATION ExInfo;
-		ExInfo.ThreadId = GetCurrentThreadId();
+		ExInfo.ThreadId = m_dwExceptionThreadID;
 		ExInfo.ExceptionPointers = m_pExceptionPointers;
 		ExInfo.ClientPointers = TRUE;
 		bResult = FMiniDumpWriteDump(hProcess, dwProcessID, hFile, g_eDumpType, &ExInfo, NULL, NULL);
@@ -3165,16 +3052,16 @@ BOOL CSymEngine::WriteReportFiles(PCTSTR pszFolderName, CEnumProcess* pEnumProce
 	{
 		TCHAR szFullDumpFileName[MAX_PATH];
 		PathCombine(szFullDumpFileName, pszFolderName, _T("crashdump.dmp"));
-		if (FMiniDumpWriteDump != NULL && ! WriteDump(szFullDumpFileName))
-			return FALSE;
+		// The log is useful even without the dump.
+		if (FMiniDumpWriteDump != NULL)
+			WriteDump(szFullDumpFileName);
 	}
 
 	if (m_pScreenShot)
 	{
 		TCHAR szFullScreenShotFileName[MAX_PATH];
 		PathCombine(szFullScreenShotFileName, pszFolderName, _T("screenshot"));
-		if (! m_pScreenShot->WriteScreenShot(szFullScreenShotFileName))
-			return FALSE;
+		m_pScreenShot->WriteScreenShot(szFullScreenShotFileName);
 	}
 
 	return TRUE;
@@ -3187,15 +3074,7 @@ BOOL CSymEngine::WriteReportFiles(PCTSTR pszFolderName, CEnumProcess* pEnumProce
  */
 BOOL CSymEngine::ArchiveReportFiles(PCTSTR pszReportFolder, PCTSTR pszArchiveFileName)
 {
-	PCSTR pszArchiveFileNameA;
-#ifdef _UNICODE
-	CHAR szArchiveFileNameA[MAX_PATH];
-	WideCharToMultiByte(CP_ACP, 0, pszArchiveFileName, -1, szArchiveFileNameA, countof(szArchiveFileNameA), NULL, NULL);
-	pszArchiveFileNameA = szArchiveFileNameA;
-#else
-	pszArchiveFileNameA = pszArchiveFileName;
-#endif
-	zipFile hZipFile = zipOpen(pszArchiveFileNameA, APPEND_STATUS_CREATE);
+	zipFile hZipFile = OpenZipFile(pszArchiveFileName, APPEND_STATUS_CREATE);
 	if (! hZipFile)
 		return FALSE;
 
@@ -3231,9 +3110,8 @@ BOOL CSymEngine::ArchiveReportFiles(PCTSTR pszReportFolder, PCTSTR pszArchiveFil
 			PCTSTR pszFilePath = pLogLink->GetLogFileName();
 			PCTSTR pszFileName = PathFindFileName(pszFilePath);
 			_ASSERTE(pszFileName != NULL);
-			bResult = AddFileToArchive(hZipFile, pszFilePath, pszFileName);
-			if (! bResult)
-				break;
+			// Attached file may be locked - it isn't a reason to lose the whole report.
+			AddFileToArchive(hZipFile, pszFilePath, pszFileName);
 		}
 	}
 
@@ -3322,20 +3200,29 @@ BOOL CSymEngine::GetNextStackTraceEntry(CStackTraceEntry& rEntry)
 	if (m_hDbgHelpDll == NULL)
 		return FALSE;
 
-	if (++m_dwFrameCount > MAX_FRAME_COUNT)
-		return FALSE;
+	if (m_bThreadFrames)
+	{
+		if (m_dwFrameCount >= m_dwNumThreadFrames)
+			return FALSE;
+		m_swContext.m_stFrame.AddrPC.Offset = m_arrThreadFrames[m_dwFrameCount++];
+	}
+	else
+	{
+		if (++m_dwFrameCount > MAX_FRAME_COUNT)
+			return FALSE;
 
-	BOOL bResult = FStackWalk64(IMAGE_FILE_MACHINE_TYPE,
-	                            m_hSymProcess,
-	                            m_swContext.m_hThread,
-	                            &m_swContext.m_stFrame,
-	                            &m_swContext.m_context,
-	                            ReadProcessMemoryProc64,
-	                            FSymFunctionTableAccess64,
-	                            FSymGetModuleBase64,
-	                            NULL);
-	if (! bResult)
-		return FALSE;
+		BOOL bResult = FStackWalk64(IMAGE_FILE_MACHINE_TYPE,
+		                            m_hSymProcess,
+		                            m_swContext.m_hThread,
+		                            &m_swContext.m_stFrame,
+		                            &m_swContext.m_context,
+		                            ReadProcessMemoryProc64,
+		                            FSymFunctionTableAccess64,
+		                            FSymGetModuleBase64,
+		                            NULL);
+		if (! bResult)
+			return FALSE;
+	}
 
 	HINSTANCE hModule = (HINSTANCE)FSymGetModuleBase64(m_hSymProcess, m_swContext.m_stFrame.AddrPC.Offset);
 	if (hModule != NULL)
@@ -3459,15 +3346,7 @@ BOOL CSymEngine::AppendFileToReport(PCTSTR pszArchiveFileName, PCTSTR pszFileNam
 {
 	if ((g_dwFlags & BTF_DETAILEDMODE) == 0)
 		return FALSE;
-	PCSTR pszArchiveFileNameA;
-#ifdef _UNICODE
-	CHAR szArchiveFileNameA[MAX_PATH];
-	WideCharToMultiByte(CP_ACP, 0, pszArchiveFileName, -1, szArchiveFileNameA, countof(szArchiveFileNameA), NULL, NULL);
-	pszArchiveFileNameA = szArchiveFileNameA;
-#else
-	pszArchiveFileNameA = pszArchiveFileName;
-#endif
-	zipFile hZipFile = zipOpen(pszArchiveFileNameA, APPEND_STATUS_ADDINZIP);
+	zipFile hZipFile = OpenZipFile(pszArchiveFileName, APPEND_STATUS_ADDINZIP);
 	if (! hZipFile)
 		return FALSE;
 	BOOL bResult = AddFileToArchive(hZipFile, pszFileName, PathFindFileName(pszFileName));

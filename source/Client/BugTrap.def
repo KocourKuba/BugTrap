@@ -100,5 +100,6 @@ EXPORTS
 	BT_CallSehFilter
 	BT_CppFilter
 	BT_CallCppFilter
+	BT_CallCrtFilter
 	BT_NetFilter
 	BT_CallNetFilter

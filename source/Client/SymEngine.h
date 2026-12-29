@@ -134,6 +134,8 @@ public:
 		CInterfacePtr<IErrorInfo> m_pErrorInfo;
 		/// System error code.
 		DWORD m_dwLastError;
+		/// ID of the thread that raised the exception.
+		DWORD m_dwThreadID;
 		/// Type of the exception.
 		EXCEPTION_TYPE m_eExceptionType;
 		/// Date and time of the crash.
@@ -395,6 +397,16 @@ private:
 	CStackWalkContext m_swContext;
 	/// Frame count (in rare cases DbgHelp could produce infinite stack traces).
 	DWORD m_dwFrameCount;
+	/// ID of the thread that raised the exception.
+	DWORD m_dwExceptionThreadID;
+	/// Maximum number of frames captured from another thread.
+	enum { MAX_THREAD_FRAMES = 512 };
+	/// Return addresses captured while the examined thread was suspended.
+	DWORD64 m_arrThreadFrames[MAX_THREAD_FRAMES];
+	/// Number of captured addresses.
+	DWORD m_dwNumThreadFrames;
+	/// True if stack entries are taken from the captured addresses.
+	BOOL m_bThreadFrames;
 
 #ifdef _MANAGED
 	/// Managed stack trace.
@@ -439,6 +451,8 @@ private:
 	/// Set stack frame structure to initial value.
 	static BOOL GetCurrentThreadContext(PCONTEXT pContext);
 	/// Set stack frame structure to initial value.
+	static DWORD CaptureThreadFrames(HANDLE hThread, PCONTEXT pContext, DWORD64* arrFrames, DWORD dwMaxFrames);
+	static DWORD GetThreadSuspendCount(HANDLE hThread);
 	BOOL InitStackTrace(HANDLE hThread);
 	/// Set stack frame structure to initial value.
 	BOOL InitStackTrace(LPSTACKFRAME64 pStackFrame);

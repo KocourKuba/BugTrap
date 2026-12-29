@@ -377,14 +377,12 @@ static inline BOOL RestartApplication(void)
  * @param eExceptionType - type of exception.
  * @return determines how the exception is handled.
  */
-static LONG GenericFilter(PEXCEPTION_POINTERS pExceptionPointers, CSymEngine::EXCEPTION_TYPE eExceptionType)
+static LONG ProcessException(PEXCEPTION_POINTERS pExceptionPointers, CSymEngine::EXCEPTION_TYPE eExceptionType, DWORD dwThreadID)
 {
-	// Stack overflow is not handled by BugTrap.
-	if (pExceptionPointers->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW)
-		return EXCEPTION_CONTINUE_SEARCH;
 	{
 		// Initialize symbolic engine parameters.
 		CSymEngine::CEngineParams params(pExceptionPointers, eExceptionType);
+		params.m_dwThreadID = dwThreadID;
 		// Call exception handler.
 		if (!HandleException(params))
 			return EXCEPTION_CONTINUE_SEARCH;
@@ -411,6 +409,54 @@ static LONG GenericFilter(PEXCEPTION_POINTERS pExceptionPointers, CSymEngine::EX
 	case BTEM_CONTINUESEARCH:
 		return EXCEPTION_CONTINUE_SEARCH;
 	}
+}
+
+/// Parameters of the thread that handles stack overflow.
+struct STACK_OVERFLOW_PARAMS
+{
+	/// Exception information.
+	PEXCEPTION_POINTERS pExceptionPointers;
+	/// Exception type.
+	CSymEngine::EXCEPTION_TYPE eExceptionType;
+	/// ID of the thread that raised the exception.
+	DWORD dwThreadID;
+	/// Last error of the thread that raised the exception.
+	DWORD dwLastError;
+	/// Filter result.
+	LONG lResult;
+};
+
+/**
+ * @brief Handles stack overflow of another thread.
+ * @param pParam - pointer to STACK_OVERFLOW_PARAMS.
+ * @return always 0.
+ */
+static DWORD WINAPI StackOverflowThreadProc(PVOID pParam)
+{
+	STACK_OVERFLOW_PARAMS* pParams = (STACK_OVERFLOW_PARAMS*)pParam;
+	SetLastError(pParams->dwLastError);
+	pParams->lResult = ProcessException(pParams->pExceptionPointers, pParams->eExceptionType, pParams->dwThreadID);
+	return 0;
+}
+
+/**
+ * @param pExceptionPointers - pointer to the exception information.
+ * @param eExceptionType - exception type.
+ * @return exception disposition code.
+ */
+static LONG GenericFilter(PEXCEPTION_POINTERS pExceptionPointers, CSymEngine::EXCEPTION_TYPE eExceptionType)
+{
+	if (pExceptionPointers->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW)
+		return ProcessException(pExceptionPointers, eExceptionType, GetCurrentThreadId());
+	// There is almost no stack left, so the exception is processed by another thread.
+	STACK_OVERFLOW_PARAMS params = { pExceptionPointers, eExceptionType, GetCurrentThreadId(), GetLastError(), EXCEPTION_CONTINUE_SEARCH };
+	HANDLE hThread = CreateThread(NULL, 0, StackOverflowThreadProc, &params, 0, NULL);
+	if (hThread != NULL)
+	{
+		WaitForSingleObject(hThread, INFINITE);
+		CloseHandle(hThread);
+	}
+	return params.lResult;
 }
 
 /**
@@ -1139,6 +1185,17 @@ extern "C" BUGTRAP_API void CDECL BT_CallCppFilter(void)
 	}
 }
 
+/**
+ * @param dwExceptionCode - exception code, one of BTEC_xxx values.
+ */
+extern "C" BUGTRAP_API void CDECL BT_CallCrtFilter(DWORD dwExceptionCode)
+{
+	__try {
+		RaiseException(dwExceptionCode, 0, 0, NULL);
+	} __except(BT_SehFilter(GetExceptionInformation())) {
+	}
+}
+
 extern "C" BUGTRAP_API void CDECL BT_CallNetFilter(void)
 {
 #ifdef _MANAGED
@@ -1599,6 +1656,9 @@ static void inline InterceptSUEF(HMODULE hModule, BOOL bOverride)
  */
 extern "C" BUGTRAP_API LPTOP_LEVEL_EXCEPTION_FILTER APIENTRY BT_InstallSehFilter(void)
 {
+	// Reserve stack space of the current thread for handling of stack overflow.
+	ULONG uStackSize = 32 * 1024;
+	SetThreadStackGuarantee(&uStackSize);
 	// Setup unhandled exception handler.
 	PFSetUnhandledExceptionFilter pfnSetUnhandledExceptionFilter = GetOriginalSUEF();
 	_ASSERTE(pfnSetUnhandledExceptionFilter != NULL);
@@ -1780,30 +1840,6 @@ static void FlushRegData(REGEXPORT_DATA& rRegData)
 	}
 }
 
-#ifdef _UNICODE
-
-/**
- * @brief Write data to the buffer and flush buffer to the disk if necessary.
- * @param rRegData - registry data block.
- * @param pbData - binary data to be written.
- * @param dwDataSize - data size.
- * @return number of bytes written to the file.
- */
-static DWORD WriteRegData(REGEXPORT_DATA& rRegData, const BYTE* pbData, DWORD dwDataSize)
-{
-	DWORD dwNumBytes = 0;
-	while (dwDataSize > 0)
-	{
-		if (rRegData.dwFileBufferPos >= countof(rRegData.arrFileBuffer))
-			FlushRegData(rRegData);
-		rRegData.arrFileBuffer[rRegData.dwFileBufferPos++] = pbData[dwNumBytes++];
-		--dwDataSize;
-	}
-	return dwNumBytes;
-}
-
-#endif
-
 /**
  * @brief Write data to the buffer and flush buffer to the disk if necessary.
  * @param rRegData - registry data block.
@@ -1821,6 +1857,26 @@ static DWORD WriteRegData(REGEXPORT_DATA& rRegData, PCTSTR pszText)
 		++dwNumChars;
 	}
 	return dwNumChars;
+}
+
+/**
+ * @brief Write quoted string, escape backslashes and quotation marks.
+ * @param rRegData - registry data block.
+ * @param pszText - text to be written, not necessarily null-terminated.
+ * @param dwMaxChars - maximum number of characters in the text.
+ * @return number of characters written to the file.
+ */
+static DWORD WriteRegString(REGEXPORT_DATA& rRegData, PCTSTR pszText, DWORD dwMaxChars)
+{
+	DWORD dwNumChars = WriteRegData(rRegData, _T("\""));
+	for (; dwMaxChars > 0 && *pszText; --dwMaxChars, ++pszText)
+	{
+		if (*pszText == _T('\\') || *pszText == _T('\"'))
+			dwNumChars += WriteRegData(rRegData, _T("\\"));
+		const TCHAR szChar[2] = { *pszText, _T('\0') };
+		dwNumChars += WriteRegData(rRegData, szChar);
+	}
+	return dwNumChars + WriteRegData(rRegData, _T("\""));
 }
 
 /**
@@ -1925,7 +1981,7 @@ static void ExportRegValues(REGEXPORT_DATA& rRegData, HKEY hKey)
 		rRegData.dwNameSize = countof(rRegData.szName);
 		rRegData.dwValueSize = rRegData.dwValueBufferSize;
 		LONG lResult = RegEnumValue(hKey, dwRegIndex, rRegData.szName, &rRegData.dwNameSize, NULL, &dwValueType, rRegData.pbValueBuffer, &rRegData.dwValueSize);
-		if (lResult == ERROR_NO_MORE_ITEMS)
+		if (lResult != ERROR_SUCCESS && lResult != ERROR_MORE_DATA)
 			break;
 		if (lResult == ERROR_MORE_DATA)
 		{
@@ -1939,6 +1995,7 @@ static void ExportRegValues(REGEXPORT_DATA& rRegData, HKEY hKey)
 			}
 			else
 				continue;
+			rRegData.dwNameSize = countof(rRegData.szName);
 			lResult = RegEnumValue(hKey, dwRegIndex, rRegData.szName, &rRegData.dwNameSize, NULL, &dwValueType, rRegData.pbValueBuffer, &rRegData.dwValueSize);
 		}
 		if (lResult == ERROR_SUCCESS)
@@ -1946,9 +2003,8 @@ static void ExportRegValues(REGEXPORT_DATA& rRegData, HKEY hKey)
 			DWORD dwNumChars = 0;
 			if (*rRegData.szName)
 			{
-				dwNumChars += WriteRegData(rRegData, _T("\""));
-				dwNumChars += WriteRegData(rRegData, rRegData.szName);
-				dwNumChars += WriteRegData(rRegData, _T("\"="));
+				dwNumChars += WriteRegString(rRegData, rRegData.szName, countof(rRegData.szName));
+				dwNumChars += WriteRegData(rRegData, _T("="));
 			}
 			else
 				dwNumChars += WriteRegData(rRegData, _T("@="));
@@ -1958,9 +2014,7 @@ static void ExportRegValues(REGEXPORT_DATA& rRegData, HKEY hKey)
 				WriteRegData(rRegData, (DWORD)REG_NONE, dwNumChars);
 				break;
 			case REG_SZ:
-				WriteRegData(rRegData, _T("\""));
-				WriteRegData(rRegData, (PTSTR)rRegData.pbValueBuffer);
-				WriteRegData(rRegData, _T("\""));
+				WriteRegString(rRegData, (PCTSTR)rRegData.pbValueBuffer, rRegData.dwValueSize / sizeof(TCHAR));
 				break;
 			case REG_DWORD:
 				_stprintf_s(rRegData.szAuxiliaryBuffer, countof(rRegData.szAuxiliaryBuffer), _T("dword:%08x"), *(PDWORD)rRegData.pbValueBuffer);
@@ -2003,9 +2057,9 @@ static void ExportRegKeys(REGEXPORT_DATA& rRegData, HKEY hKey, DWORD dwRegPathLe
 	{
 		rRegData.dwNameSize = countof(rRegData.szName);
 		LONG lResult = RegEnumKeyEx(hKey, dwRegIndex, rRegData.szName, &rRegData.dwNameSize, NULL, NULL, NULL, &rRegData.ftime);
-		if (lResult == ERROR_NO_MORE_ITEMS)
+		if (lResult != ERROR_SUCCESS && lResult != ERROR_MORE_DATA)
 			break;
-		if (lResult == ERROR_SUCCESS)
+		if (lResult == ERROR_SUCCESS && dwRegPathLength + rRegData.dwNameSize < countof(rRegData.szRegPathBuffer))
 		{
 			_tcscpy_s(pszRegPathEnd, countof(rRegData.szRegPathBuffer) - dwRegPathLength, rRegData.szName);
 			HKEY hNestedKey;
@@ -2097,7 +2151,7 @@ extern "C" BUGTRAP_API int APIENTRY BT_ExportRegistryKey(LPCTSTR pszRegFile, LPC
 				if (RegData.hFile != INVALID_HANDLE_VALUE)
 				{
 #ifdef _UNICODE
-					WriteRegData(RegData, g_arrUTF16LEPreamble, sizeof(g_arrUTF16LEPreamble));
+					WriteRegData(RegData, L"\xFEFF"); // byte order mark
 #endif
 					WriteRegData(RegData, _T("Windows Registry Editor Version 5.00\r\n\r\n"));
 					_tcscpy_s(RegData.szRegPathBuffer, countof(RegData.szRegPathBuffer), pszRegPath);
