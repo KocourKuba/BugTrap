@@ -4,12 +4,12 @@
 This project is a fork of https://github.com/bchavez/BugTrap. With a different philosophy, **break things** and **remove deprecated stuff**.
 
 ## Changelog:    
-* Add support for VS2019 & VS2022
+* Add support for VS2022 & VS2026
 * Remove BugTrap Server Application (deprecated)
 * Remove MFC support
 * Remove German translation
 * Remove `WaitDlg` (doesn't seems very revelant to the today hardware standard, just a visual "flash"), `AnimProgressBar` and `ThemeXP`
-* Support only Visual Studio 2019 and 2022 (VS2022 recommanded)
+* Support only Visual Studio 2022 and 2026
 * Support https server
 
 # BugTrap
@@ -30,7 +30,6 @@ Check the releases section in this repository for the latest builds:
   * **`[D]`** - Debug version has 'D' letter. Release version doesn't have 'D' letter.
   * **`[N]`** - managed (.NET) version has 'N' letter. Native version doesn't have 'N' letter.
   * **`[-x64]`** - 64 bit version for AMD-64 platform has '-x64' suffix. x86 version doesn't have this suffix.
-* `dbghelp.dll` - DbgHelp library (see ["BugTrap Developer's Guide"](https://raw.githubusercontent.com/Brouilles/BugTrap/master/doc/BugTrap.pdf)                                      for details).
 * `BugTrap.h` - Header file with BugTrap API definitions.
 * `BTTrace.h` - C++ wrapper of custom logging functions.
 * `BTAtlWindow.h` - ATL/WTL exception handlers.

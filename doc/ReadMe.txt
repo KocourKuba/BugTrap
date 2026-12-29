@@ -2,8 +2,6 @@ This folder contains all BugTrap components required for Win32 projects:
 ------------------------------------------------------------------------------------
 BugTrap[U][D][N][-x64].dll         - BugTrap DLL module.
 BugTrap[U][D][N][-x64].lib         - BugTrap library file used by linker.
-dbghelp.dll                        - DbgHelp library (see "BugTrap Developer's Guide"
-                                     for details).
 BugTrap.h                          - Header file with BugTrap API definitions.
 BTTrace.h                          - C++ wrapper of custom logging functions.
 BTAtlWindow.h                      - ATL/WTL exception handlers.
